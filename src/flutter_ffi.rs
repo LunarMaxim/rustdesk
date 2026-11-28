@@ -1988,6 +1988,13 @@ pub fn session_send_pointer(session_id: SessionID, msg: String) {
 /// legitimate mouse events may be silently dropped by the early-return logic below.
 pub fn session_send_mouse(session_id: SessionID, msg: String) {
     if let Ok(m) = serde_json::from_str::<HashMap<String, String>>(&msg) {
+        if let Some(stage) = m.get("remote_capture_diagnostic") {
+            if matches!(stage.as_str(), "click-armed" | "click-not-armed" | "local-lock-acquired" | "local-lock-refused") {
+                hbb_common::throttled_log!(std::time::Duration::from_millis(150), debug,
+                    "[RemoteCapture] controller: {}", stage);
+            }
+            return;
+        }
         if m.contains_key("remote_capture_watch") {
             #[cfg(windows)]
             {
@@ -1999,11 +2006,14 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
                     sessions::get_session_by_session_id(&session_id),
                 ) {
                     if token != 0 && session.is_default() {
+                        let enabled = m.get("watch").is_some_and(|value| value == "1");
+                        hbb_common::throttled_log!(std::time::Duration::from_millis(200), debug,
+                            "[RemoteCapture] controller watch enabled={} display={}", enabled, display);
                         let mut misc = Misc::new();
                         misc.set_remote_mouse_capture_watch(RemoteMouseCaptureWatch {
                             token,
                             display,
-                            enabled: m.get("watch").is_some_and(|value| value == "1"),
+                            enabled,
                             ..Default::default()
                         });
                         let mut message = Message::new();

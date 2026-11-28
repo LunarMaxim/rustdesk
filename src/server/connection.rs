@@ -3947,6 +3947,8 @@ impl Connection {
                         {
                             self.mouse_capture_watch.0.subscribe(watch.token);
                             self.mouse_capture_watch.1 = watch.display;
+                            hbb_common::throttled_log!(Duration::from_secs(2), info,
+                                "[RemoteCapture] host subscribed (display {})", watch.display);
                         } else if !watch.enabled {
                             self.mouse_capture_watch.0.unsubscribe(watch.token);
                         }
@@ -5888,18 +5890,14 @@ impl Connection {
             let displays = super::display_service::get_sync_displays();
             let sample = crate::platform::windows::mouse_capture_sample;
             let observed = if *display == -1 {
-                displays.iter().find_map(sample)
+                displays.iter().map(sample).find(|value| *value != Sample::Unknown)
             } else {
                 usize::try_from(*display)
                     .ok()
                     .and_then(|index| displays.get(index))
-                    .and_then(sample)
+                    .map(sample)
             };
-            match observed {
-                Some(0) => Sample::Released,
-                Some(hwnd) => Sample::Candidate(hwnd),
-                None => Sample::Unknown,
-            }
+            observed.unwrap_or(Sample::Unknown)
         } else {
             Sample::Unknown
         };
@@ -5911,7 +5909,7 @@ impl Connection {
             hbb_common::throttled_log!(
                 Duration::from_secs(5),
                 debug,
-                "Remote mouse capture sample: {:?}",
+                "[RemoteCapture] host state: {:?}",
                 state
             );
             let mut misc = Misc::new();

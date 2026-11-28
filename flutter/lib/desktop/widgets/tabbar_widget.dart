@@ -245,6 +245,7 @@ class DesktopTab extends StatefulWidget {
   // Right click tab menu
   final TabMenuBuilder? tabMenuBuilder;
   final Widget? tail;
+  final Widget Function(Widget page)? selectedTabAccessory;
   final Future<bool> Function()? onWindowCloseButton;
   final TabBuilder? tabBuilder;
   final LabelGetter? labelGetter;
@@ -270,6 +271,7 @@ class DesktopTab extends StatefulWidget {
     this.pageViewBuilder,
     this.tabMenuBuilder,
     this.tail,
+    this.selectedTabAccessory,
     this.onWindowCloseButton,
     this.tabBuilder,
     this.labelGetter,
@@ -679,6 +681,7 @@ class _DesktopTabState extends State<DesktopTab>
                             child: _ListView(
                               controller: controller,
                               invisibleTabKeys: invisibleTabKeys,
+                              selectedTabAccessory: widget.selectedTabAccessory,
                               tabBuilder: tabBuilder,
                               tabMenuBuilder: tabMenuBuilder,
                               labelGetter: labelGetter,
@@ -931,6 +934,7 @@ class _ListView extends StatelessWidget {
   final DesktopTabController controller;
   final RxList<String> invisibleTabKeys;
 
+  final Widget Function(Widget page)? selectedTabAccessory;
   final TabBuilder? tabBuilder;
   final TabMenuBuilder? tabMenuBuilder;
   final LabelGetter? labelGetter;
@@ -944,6 +948,7 @@ class _ListView extends StatelessWidget {
   _ListView({
     required this.controller,
     required this.invisibleTabKeys,
+    this.selectedTabAccessory,
     this.tabBuilder,
     this.tabMenuBuilder,
     this.labelGetter,
@@ -1024,9 +1029,18 @@ class _ListView extends StatelessWidget {
                     selectedBorderColor: selectedBorderColor,
                   ),
                 );
+                final accessory = index == state.value.selected
+                    ? selectedTabAccessory?.call(tab.page)
+                    : null;
                 return GestureDetector(
                   onPanStart: (e) {},
-                  child: child,
+                  // Keep the accessory outside the tab's close/menu gesture area.
+                  child: accessory == null
+                      ? child
+                      : Row(mainAxisSize: MainAxisSize.min, children: [
+                          child,
+                          accessory,
+                        ]),
                 );
               }).toList()));
   }

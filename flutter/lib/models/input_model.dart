@@ -481,6 +481,8 @@ class InputModel {
   bool Function()? canCaptureRemoteMouse;
   int _remoteCaptureToken = 0;
   Future<void> _remoteWatchUpdate = Future<void>.value();
+  bool _remoteCapturePreferenceLoaded = false;
+  static const _remoteCapturePreference = 'lunar-follow-remote-mouse-capture';
   int _autoPressedButtons = 0;
   int _releasedAutoButtons = 0;
 
@@ -529,8 +531,12 @@ class InputModel {
       setPointerInsideImage: (inside) => _pointerInsideImage = inside,
     );
     _remoteCapture = RemoteMouseCapture(
-      acquire: (isCurrent) => _relativeMouse
-          .acquireAutoWindowsLock(() => isCurrent() && _canApplyRemoteCapture),
+      acquire: (isCurrent) async {
+        final locked = await _relativeMouse.acquireAutoWindowsLock(
+            () => isCurrent() && _canApplyRemoteCapture);
+        _traceRemoteCapture(locked ? 'local-lock-acquired' : 'local-lock-refused');
+        return locked;
+      },
       release: _relativeMouse.releaseAutoWindowsLock,
     );
     _relativeMouse.onDisabled = () {
@@ -1565,7 +1571,40 @@ class InputModel {
       !isViewOnly &&
       canCaptureRemoteMouse?.call() == true;
 
+  Future<void> restoreRemoteCapturePreference() async {
+    if (!supportsRemoteMouseCapture) return;
+    if (_remoteCapturePreferenceLoaded) {
+      refreshRemoteCaptureWatch();
+      return;
+    }
+    try {
+      final saved = await bind.sessionGetPeerOption(
+          sessionId: sessionId, name: _remoteCapturePreference);
+      if (parent.target?.closed != false || _remoteCapturePreferenceLoaded) {
+        return;
+      }
+      _remoteCapturePreferenceLoaded = true;
+      _setFollowRemoteMouseCaptureActive(saved == 'Y');
+    } catch (e) {
+      debugPrint('[RelMouse] Could not restore remote capture preference: $e');
+    }
+  }
+
   void setFollowRemoteMouseCapture(bool enabled) {
+    if (!supportsRemoteMouseCapture) return;
+    _remoteCapturePreferenceLoaded = true;
+    _setFollowRemoteMouseCaptureActive(enabled);
+    bind.sessionPeerOption(
+        sessionId: sessionId,
+        name: _remoteCapturePreference,
+        value: enabled ? 'Y' : 'N').catchError((Object error) {
+      debugPrint('[RelMouse] Could not save remote capture preference: $error');
+    });
+  }
+
+  void stopRemoteCaptureWatch() => _setFollowRemoteMouseCaptureActive(false);
+
+  void _setFollowRemoteMouseCaptureActive(bool enabled) {
     final follow = enabled && supportsRemoteMouseCapture;
     if (follow && !followRemoteMouseCapture.value && relativeMouseMode.isTrue) {
       _relativeMouse.setRelativeMouseMode(false);
@@ -1582,7 +1621,6 @@ class InputModel {
             supportsRemoteMouseCapture &&
             model != null &&
             model.pi.isSet.isTrue &&
-            model.waitForFirstImage.isFalse &&
             keyboardPerm &&
             !isViewOnly
         ? Random.secure().nextInt(0xFFFFFFFF) + 1
@@ -1611,8 +1649,16 @@ class InputModel {
     } catch (e) {
       if (_remoteCaptureToken != token) return;
       debugPrint('[RelMouse] Could not subscribe to remote capture: $e');
+      _remoteCaptureToken = 0;
       _remoteCapture.watch(0);
     }
+  }
+
+  void _traceRemoteCapture(String stage) {
+    if (parent.target?.closed != false) return;
+    bind.sessionSendMouse(sessionId: sessionId, msg: json.encode({
+      'remote_capture_diagnostic': stage,
+    })).catchError((Object _) {});
   }
 
   void observeRemoteMouseCapture(int token, int state) {
@@ -1650,13 +1696,13 @@ class InputModel {
       pauseRemoteMouseCapture();
       return;
     }
-    if (followRemoteMouseCapture.isTrue) setFollowRemoteMouseCapture(false);
+    if (followRemoteMouseCapture.isTrue) stopRemoteCaptureWatch();
     _relativeMouse.toggleRelativeMouseMode();
   }
 
   bool setRelativeMouseMode(bool enabled) {
     if (enabled && followRemoteMouseCapture.isTrue) {
-      setFollowRemoteMouseCapture(false);
+      stopRemoteCaptureWatch();
     } else if (_remoteCaptureToken != 0) {
       _remoteCapture.suspend(alreadyReleased: true);
     }
@@ -1705,7 +1751,7 @@ class InputModel {
   }
 
   void disposeRelativeMouseMode() {
-    setFollowRemoteMouseCapture(false);
+    stopRemoteCaptureWatch();
     canCaptureRemoteMouse = null;
     _relativeMouse.dispose();
     onRelativeMouseModeDisabled = null;
@@ -2001,7 +2047,9 @@ class InputModel {
             _canApplyRemoteCapture) {
           _pointerInsideImage = true;
           _relativeMouse.updatePointerRegionTopLeftGlobal(e);
-          _remoteCapture.mouseDown();
+          _traceRemoteCapture(_remoteCapture.mouseDown()
+              ? 'click-armed'
+              : 'click-not-armed');
         }
       }
     }

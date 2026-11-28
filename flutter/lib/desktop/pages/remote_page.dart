@@ -20,7 +20,6 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
-import '../widgets/remote_display_tabs.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
@@ -46,7 +45,6 @@ class RemotePage extends StatefulWidget {
     this.display,
     this.displays,
     this.tabController,
-    this.showDisplayTabs = false,
     this.switchUuid,
     this.forceRelay,
     this.isSharedPassword,
@@ -67,8 +65,9 @@ class RemotePage extends StatefulWidget {
   final bool? isSharedPassword;
   final SimpleWrapper<State<RemotePage>?> _lastState = SimpleWrapper(null);
   final DesktopTabController? tabController;
-  final bool showDisplayTabs;
+  final _displayTabsSession = Rxn<FFI>();
 
+  FFI? get displayTabsSession => _displayTabsSession.value;
   FFI get ffi => (_lastState.value! as _RemotePageState)._ffi;
 
   void releaseMacOSInputForTabTransfer() {
@@ -178,7 +177,9 @@ class _RemotePageState extends State<RemotePage>
     }
     Get.put<FFI>(_ffi, tag: widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
-      _ffi.inputModel.refreshRemoteCaptureWatch();
+      if (mounted && widget.tabController != null) {
+        widget._displayTabsSession.value = _ffi;
+      }
       _ffi.canvasModel.activateLocalCursor();
       showKBLayoutTypeChooserIfNeeded(
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
@@ -687,11 +688,18 @@ class _RemotePageState extends State<RemotePage>
       }
       WidgetsBinding.instance.removeObserver(this);
     } else if (isWindows) {
-      _ffi.inputModel.setFollowRemoteMouseCapture(false);
+      _ffi.inputModel.stopRemoteCaptureWatch();
       _ffi.ffiModel.pi.currentDisplayListenable
           .removeListener(_ffi.inputModel.refreshRemoteCaptureWatch);
     }
     _tabStateSubscription?.cancel();
+    final published = widget._displayTabsSession;
+    if (identical(published.value, _ffi)) {
+      // The header is a sibling of this page; notify it after tree teardown.
+      scheduleMicrotask(() {
+        if (identical(published.value, _ffi)) published.value = null;
+      });
+    }
     super.dispose();
     debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");
 
@@ -740,51 +748,6 @@ class _RemotePageState extends State<RemotePage>
         ),
       );
 
-  Widget _buildDisplayTabs() => Obx(() {
-        final model = _ffi.ffiModel;
-        final peer = model.pi;
-        if (stateGlobal.showTabBar.isFalse ||
-            peer.isSet.isFalse ||
-            model.waitForFirstImage.isTrue) {
-          return const SizedBox.shrink();
-        }
-        final displays = peer.displays.value;
-        if (displays.length < 2) return const SizedBox.shrink();
-        final enabled = _ffi.inputModel.relativeMouseMode.isFalse;
-        return RemoteDisplayTabs(
-          key: ValueKey(_ffi.sessionId),
-          displayCount: displays.length,
-          selected: peer.currentDisplayListenable,
-          displayLabel: (index) => translate('#{${index + 1}} monitor'),
-          allDisplaysLabel:
-              peer.isSupportMultiDisplay ? translate('All monitors') : null,
-          onSelected: enabled
-              ? (index) {
-                  final tabs = widget.tabController?.state.value;
-                  if (!mounted ||
-                      tabs == null ||
-                      tabs.selected < 0 ||
-                      tabs.selected >= tabs.tabs.length ||
-                      tabs.selectedTabInfo.page != widget ||
-                      stateGlobal.showTabBar.isFalse ||
-                      _ffi.inputModel.relativeMouseMode.isTrue ||
-                      !identical(model.pi, peer) ||
-                      peer.isSet.isFalse ||
-                      model.waitForFirstImage.isTrue ||
-                      !identical(peer.displays.value, displays) ||
-                      index == peer.currentDisplay ||
-                      (index == kAllDisplayValue
-                          ? !peer.isSupportMultiDisplay
-                          : index < 0 || index >= displays.length)) {
-                    return;
-                  }
-                  openMonitorInTheSameTab(index, _ffi, peer,
-                      updateCursorPos: false);
-                }
-              : null,
-        );
-      });
-
   Widget buildBody(BuildContext context) {
     remoteToolbar(BuildContext context) => RemoteToolbar(
           id: widget.id,
@@ -806,7 +769,7 @@ class _RemotePageState extends State<RemotePage>
         );
 
     bodyWidget() {
-      final viewport = Stack(
+      return Stack(
         children: [
           Container(
               color: kColorCanvas,
@@ -871,12 +834,6 @@ class _RemotePageState extends State<RemotePage>
           ),
         ],
       );
-      if (!widget.showDisplayTabs) return viewport;
-      // Keep the strip outside the canvas's pointer and texture geometry.
-      return Column(children: [
-        _buildDisplayTabs(),
-        Expanded(child: viewport),
-      ]);
     }
 
     return Scaffold(

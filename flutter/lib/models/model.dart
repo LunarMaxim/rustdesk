@@ -1494,6 +1494,9 @@ class FfiModel with ChangeNotifier {
     }
 
     _pi.isSet.value = true;
+    if (isWindows && connType == ConnType.defaultConn) {
+      parent.target?.inputModel.restoreRemoteCapturePreference();
+    }
     stateGlobal.resetLastResolutionGroupValues(peerId);
 
     if (isDesktop || isWebDesktop) {

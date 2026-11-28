@@ -75,7 +75,7 @@ mod login_failure_check;
 pub(crate) mod port_forward_mux;
 pub mod display_service;
 #[cfg(any(windows, test))]
-mod mouse_capture_watch;
+pub(crate) mod mouse_capture_watch;
 #[cfg(windows)]
 pub mod portable_service;
 mod service;

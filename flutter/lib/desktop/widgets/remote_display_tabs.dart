@@ -3,7 +3,9 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../../common.dart' show MyTheme;
 import '../../consts.dart';
+import 'tabbar_widget.dart' show TabbarTheme;
 
 class RemoteDisplayTabs extends StatelessWidget {
   const RemoteDisplayTabs({
@@ -81,8 +83,13 @@ class _DisplayTabStripState extends State<_DisplayTabStrip> {
       if (!mounted || context == null) return;
       final item = context.findRenderObject();
       final scroll = Scrollable.maybeOf(context, axis: Axis.horizontal);
-      if (item == null || scroll == null) return;
-      // Scroll only this strip, not the enclosing device PageView.
+      if (item == null ||
+          !item.attached ||
+          scroll == null ||
+          !scroll.position.hasContentDimensions) {
+        return;
+      }
+      // Keep the device tab strip's own offset unchanged.
       scroll.position.ensureVisible(item,
           alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
       scroll.position.ensureVisible(item,
@@ -93,49 +100,93 @@ class _DisplayTabStripState extends State<_DisplayTabStrip> {
   @override
   Widget build(BuildContext context) {
     final behavior = ScrollConfiguration.of(context);
+    final theme = MyTheme.tabbar(context);
     final all = widget.allDisplaysLabel;
-    return Material(
-      color: Theme.of(context).colorScheme.surface,
-      child: NotificationListener<ScrollMetricsNotification>(
-        onNotification: (_) {
-          _revealSelection();
-          return false;
-        },
-        child: ScrollConfiguration(
-          behavior: behavior.copyWith(
-            dragDevices: {...behavior.dragDevices, PointerDeviceKind.mouse},
-          ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Row(children: [
-              for (var i = 0; i < widget.count; i++)
-                _tab(i, widget.displayLabel(i)),
-              if (all != null) _tab(kAllDisplayValue, all),
-            ]),
+    return SizedBox(
+      height: kDesktopRemoteTabBarHeight,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        VerticalDivider(
+            width: 8, indent: 7, endIndent: 7, color: theme.dividerColor),
+        Icon(Icons.desktop_windows_outlined,
+            size: 14, color: theme.unSelectedTextColor),
+        const SizedBox(width: 3),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 148),
+          child: Material(
+            type: MaterialType.transparency,
+            child: NotificationListener<ScrollMetricsNotification>(
+              onNotification: (_) {
+                _revealSelection();
+                return false;
+              },
+              child: ScrollConfiguration(
+                behavior: behavior.copyWith(dragDevices: {
+                  ...behavior.dragDevices,
+                  PointerDeviceKind.mouse,
+                }),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(right: 4),
+                  child: Row(children: [
+                    for (var i = 0; i < widget.count; i++)
+                      _tab(i, '${i + 1}', widget.displayLabel(i), theme),
+                    if (all != null) _tab(kAllDisplayValue, null, all, theme),
+                  ]),
+                ),
+              ),
+            ),
           ),
         ),
-      ),
+      ]),
     );
   }
 
-  Widget _tab(int index, String label) {
+  Widget _tab(int index, String? number, String label, TabbarTheme theme) {
     final selected = index == widget.selected;
     final onSelected = widget.onSelected;
+    final color =
+        selected ? theme.selectedTextColor : theme.unSelectedTextColor;
+    const radius = BorderRadius.all(Radius.circular(3));
     return Padding(
       key: ValueKey(index),
-      padding: const EdgeInsets.only(right: 4),
-      child: ChoiceChip(
-        label: Text(label, key: selected ? _selectionKey : null),
+      padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 3),
+      child: Semantics(
+        label: label,
+        button: true,
         selected: selected,
-        showCheckmark: false,
-        visualDensity: VisualDensity.compact,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        onSelected: onSelected == null
-            ? null
-            : (value) {
-                if (value) onSelected(index);
-              },
+        child: Tooltip(
+          message: label,
+          excludeFromSemantics: true,
+          child: Ink(
+            decoration: BoxDecoration(
+              color: selected ? theme.selectedTabBackgroundColor : null,
+              borderRadius: radius,
+            ),
+            child: InkWell(
+              borderRadius: radius,
+              hoverColor: theme.hoverColor,
+              onTap: onSelected == null || selected
+                  ? null
+                  : () => onSelected(index),
+              child: Container(
+                key: selected ? _selectionKey : null,
+                alignment: Alignment.center,
+                constraints: const BoxConstraints(minWidth: 24),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: selected
+                    ? const BoxDecoration(
+                        border:
+                            Border(bottom: BorderSide(color: MyTheme.accent)))
+                    : null,
+                child: ExcludeSemantics(
+                  child: number == null
+                      ? Icon(Icons.grid_view_rounded, size: 14, color: color)
+                      : Text(number, style: TextStyle(color: color)),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

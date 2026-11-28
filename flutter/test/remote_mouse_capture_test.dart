@@ -1,9 +1,54 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter_hbb/common.dart' show SessionID;
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/remote_mouse_capture.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uuid/uuid.dart';
 
 void main() {
+  testWidgets('saved peer opt-in subscribes before the first frame',
+      (tester) async {
+    final binding = _CaptureBinding();
+    platformFFI.setBindingForTesting(binding);
+    FFI readyPeer() {
+      final ffi = _TestPeerSession();
+      ffi.ffiModel.pi
+        ..version = '1.5.3'
+        ..platform = 'Windows'
+        ..isSet.value = true
+        ..platformAdditions = {'remote_mouse_capture_v1': true};
+      return ffi;
+    }
+
+    final first = readyPeer();
+    expect(first.inputModel.followRemoteMouseCapture.value, isFalse);
+    first.inputModel.setFollowRemoteMouseCapture(true);
+    await tester.pump();
+    expect(binding.saved, 'Y');
+    expect(binding.watches.last['watch'], '1');
+    first.inputModel.stopRemoteCaptureWatch();
+    await tester.pump();
+    expect(binding.watches.last['watch'], '0');
+    expect(binding.saved, 'Y');
+
+    final next = readyPeer();
+    expect(next.ffiModel.waitForFirstImage.value, isTrue);
+    await next.inputModel.restoreRemoteCapturePreference();
+    await tester.pump();
+    expect(next.inputModel.followRemoteMouseCapture.value, isTrue);
+    expect(binding.watches.last['watch'], '1');
+    next.inputModel.setFollowRemoteMouseCapture(false);
+    await tester.pump();
+    expect(binding.saved, 'N');
+    expect(binding.watches.last['watch'], '0');
+  }, skip: !Platform.isWindows);
+
   testWidgets('capture follows a forwarded click, not an unsolicited status',
       (tester) async {
     var acquisitions = 0;
@@ -36,6 +81,38 @@ void main() {
     capture.observe(5, 1);
     expect(capture.locked, isFalse);
     expect(releases, 1);
+    capture.watch(0);
+  });
+
+  testWidgets('first click can precede the initial Released heartbeat',
+      (tester) async {
+    var releases = 0;
+    final capture = RemoteMouseCapture(
+      acquire: (_) async => true,
+      release: () => releases++,
+    );
+    capture.watch(11);
+    expect(capture.mouseDown(), isTrue);
+    // UE can capture on down, even before the first status arrives.
+    capture.observe(11, 2);
+    await tester.pump();
+    expect(capture.locked, isFalse);
+    capture.mouseUp();
+    await tester.pump();
+    expect(capture.locked, isTrue);
+
+    await tester.pump(const Duration(milliseconds: 200));
+    capture.observe(11, 0);
+    expect(capture.locked, isTrue);
+    await tester.pump(const Duration(milliseconds: 551));
+    expect(capture.locked, isFalse);
+    expect(releases, 1);
+
+    // A fresh same-host token must not undo the local release latch.
+    capture.watch(12);
+    expect(capture.mouseDown(), isFalse);
+    capture.observe(12, 1);
+    expect(capture.mouseDown(), isTrue);
     capture.watch(0);
   });
 
@@ -107,4 +184,51 @@ void main() {
     expect(capture.locked, isFalse);
     capture.watch(0);
   });
+}
+
+class _TestPeerSession extends Fake implements FFI {
+  @override
+  final SessionID sessionId = const Uuid().v4obj();
+  @override
+  late final ffiModel = FfiModel(WeakReference(this));
+  @override
+  late final inputModel = InputModel(WeakReference(this));
+  @override
+  bool get closed => false;
+  @override
+  ConnType get connType => ConnType.defaultConn;
+}
+
+class _CaptureBinding extends Fake implements RustdeskImpl {
+  String saved = '';
+  final watches = <Map<String, dynamic>>[];
+
+  @override
+  int versionToNumber({required String v, dynamic hint}) =>
+      v.split('.').fold(0, (n, part) => n * 100 + int.parse(part));
+
+  @override
+  Future<String> sessionGetPeerOption(
+      {required SessionID sessionId,
+      required String name,
+      dynamic hint}) async {
+    expect(name, 'lunar-follow-remote-mouse-capture');
+    return saved;
+  }
+
+  @override
+  Future<void> sessionPeerOption(
+      {required SessionID sessionId,
+      required String name,
+      required String value,
+      dynamic hint}) async {
+    expect(name, 'lunar-follow-remote-mouse-capture');
+    saved = value;
+  }
+
+  @override
+  Future<void> sessionSendMouse(
+      {required SessionID sessionId, required String msg, dynamic hint}) async {
+    watches.add(jsonDecode(msg));
+  }
 }
