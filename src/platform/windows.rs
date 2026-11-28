@@ -225,7 +225,7 @@ pub(crate) fn mouse_capture_sample(display: &base::message_proto::DisplayInfo) -
         if current.is_null()
             || GetUserObjectInformationW(
                 current.cast(),
-                UOI_NAME,
+                UOI_NAME as i32,
                 desktop.as_mut_ptr().cast(),
                 std::mem::size_of_val(&desktop) as u32,
                 &mut needed,
