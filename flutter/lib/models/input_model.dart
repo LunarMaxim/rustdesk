@@ -21,6 +21,7 @@ import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import 'input_modifier_utils.dart';
 import 'local_flutter_shortcuts.dart';
 import 'relative_mouse_model.dart';
+import 'remote_mouse_capture.dart';
 import '../common.dart';
 import '../consts.dart';
 
@@ -475,6 +476,14 @@ class InputModel {
   // Relative mouse mode (for games/3D apps).
   final relativeMouseMode = false.obs;
   late final RelativeMouseModel _relativeMouse;
+  late final RemoteMouseCapture _remoteCapture;
+  final followRemoteMouseCapture = false.obs;
+  bool Function()? canCaptureRemoteMouse;
+  int _remoteCaptureToken = 0;
+  Future<void> _remoteWatchUpdate = Future<void>.value();
+  int _autoPressedButtons = 0;
+  int _releasedAutoButtons = 0;
+
   // Callback to cancel external throttle timer when relative mouse mode is disabled.
   VoidCallback? onRelativeMouseModeDisabled;
   // Disposer for the relativeMouseMode observer (to prevent memory leaks).
@@ -519,7 +528,16 @@ class InputModel {
       getPointerInsideImage: () => _pointerInsideImage,
       setPointerInsideImage: (inside) => _pointerInsideImage = inside,
     );
-    _relativeMouse.onDisabled = () => onRelativeMouseModeDisabled?.call();
+    _remoteCapture = RemoteMouseCapture(
+      acquire: (isCurrent) => _relativeMouse
+          .acquireAutoWindowsLock(() => isCurrent() && _canApplyRemoteCapture),
+      release: _relativeMouse.releaseAutoWindowsLock,
+    );
+    _relativeMouse.onDisabled = () {
+      _remoteCapture.suspend(alreadyReleased: true);
+      _releaseAutoButtons();
+      onRelativeMouseModeDisabled?.call();
+    };
 
     // Sync relative mouse mode state to global state for UI components (e.g., tab bar hint).
     _relativeMouseModeDisposer = ever(relativeMouseMode, (bool value) {
@@ -1454,6 +1472,7 @@ class InputModel {
   }
 
   void enterOrLeave(bool enter) {
+    if (!enter) pauseRemoteMouseCapture();
     toReleaseKeys.release(handleKeyEvent);
     toReleaseRawKeys.release(handleRawKeyEvent);
     _pointerMovedAfterEnter = false;
@@ -1532,11 +1551,115 @@ class InputModel {
     _relativeMouse.updateImageWidgetSize(size);
   }
 
+  bool get supportsRemoteMouseCapture =>
+      !isWeb &&
+      isWindows &&
+      !isViewCamera &&
+      isRelativeMouseModeSupported &&
+      parent.target?.ffiModel.pi.platformAdditions['remote_mouse_capture_v1'] ==
+          true;
+
+  bool get _canApplyRemoteCapture =>
+      followRemoteMouseCapture.isTrue &&
+      keyboardPerm &&
+      !isViewOnly &&
+      canCaptureRemoteMouse?.call() == true;
+
+  void setFollowRemoteMouseCapture(bool enabled) {
+    final follow = enabled && supportsRemoteMouseCapture;
+    if (follow && !followRemoteMouseCapture.value && relativeMouseMode.isTrue) {
+      _relativeMouse.setRelativeMouseMode(false);
+    }
+    followRemoteMouseCapture.value = follow;
+    refreshRemoteCaptureWatch();
+  }
+
+  void refreshRemoteCaptureWatch() {
+    if (_remoteCaptureToken == 0 && followRemoteMouseCapture.isFalse) return;
+    final previous = _remoteCaptureToken;
+    final model = parent.target?.ffiModel;
+    final token = followRemoteMouseCapture.isTrue &&
+            supportsRemoteMouseCapture &&
+            model != null &&
+            model.pi.isSet.isTrue &&
+            model.waitForFirstImage.isFalse &&
+            keyboardPerm &&
+            !isViewOnly
+        ? Random.secure().nextInt(0xFFFFFFFF) + 1
+        : 0;
+    _remoteCaptureToken = token;
+    _remoteCapture.watch(token);
+    final display = model?.pi.currentDisplay ?? 0;
+    _remoteWatchUpdate = _remoteWatchUpdate.then((_) async {
+      if (previous != 0) await _sendRemoteCaptureWatch(previous, 0, false);
+      if (token != 0 && token == _remoteCaptureToken) {
+        await _sendRemoteCaptureWatch(token, display, true);
+      }
+    });
+  }
+
+  Future<void> _sendRemoteCaptureWatch(
+      int token, int display, bool enabled) async {
+    try {
+      await bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: json.encode({
+            'remote_capture_watch': '$token',
+            'display': '$display',
+            'watch': enabled ? '1' : '0',
+          }));
+    } catch (e) {
+      if (_remoteCaptureToken != token) return;
+      debugPrint('[RelMouse] Could not subscribe to remote capture: $e');
+      _remoteCapture.watch(0);
+    }
+  }
+
+  void observeRemoteMouseCapture(int token, int state) {
+    if (token != _remoteCaptureToken || token == 0) return;
+    if (_canApplyRemoteCapture) {
+      _remoteCapture.observe(token, state);
+    } else {
+      _remoteCapture.suspend();
+    }
+  }
+
+  void pauseRemoteMouseCapture() {
+    if (_remoteCaptureToken != 0) _remoteCapture.suspend();
+  }
+
+  void _releaseAutoButtons() {
+    final pressed = _autoPressedButtons;
+    if (pressed == 0) return;
+    _autoPressedButtons = 0;
+    _releasedAutoButtons |= pressed;
+    const buttons = {
+      kPrimaryMouseButton: MouseButtons.left,
+      kSecondaryMouseButton: MouseButtons.right,
+      kMiddleMouseButton: MouseButtons.wheel,
+      kBackMouseButton: MouseButtons.back,
+      kForwardMouseButton: MouseButtons.forward,
+    };
+    for (final entry in buttons.entries) {
+      if (pressed & entry.key != 0) _sendMouseUnchecked('up', entry.value);
+    }
+  }
+
   void toggleRelativeMouseMode() {
+    if (_remoteCapture.locked) {
+      pauseRemoteMouseCapture();
+      return;
+    }
+    if (followRemoteMouseCapture.isTrue) setFollowRemoteMouseCapture(false);
     _relativeMouse.toggleRelativeMouseMode();
   }
 
   bool setRelativeMouseMode(bool enabled) {
+    if (enabled && followRemoteMouseCapture.isTrue) {
+      setFollowRemoteMouseCapture(false);
+    } else if (_remoteCaptureToken != 0) {
+      _remoteCapture.suspend(alreadyReleased: true);
+    }
     return _relativeMouse.setRelativeMouseMode(enabled);
   }
 
@@ -1582,6 +1705,8 @@ class InputModel {
   }
 
   void disposeRelativeMouseMode() {
+    setFollowRemoteMouseCapture(false);
+    canCaptureRemoteMouse = null;
     _relativeMouse.dispose();
     onRelativeMouseModeDisabled = null;
     // Cancel the relative mouse mode observer and clean up global state.
@@ -1861,14 +1986,23 @@ class InputModel {
       }
     }
     if (isPhysicalMouse.value) {
-      // In relative mouse mode, send button events without position.
-      // Use _relativeMouse.enabled.value consistently with the guard above.
+      _releasedAutoButtons &= ~e.buttons;
+      final event = _getMouseEvent(e, _kMouseEventDown);
       if (_relativeMouse.enabled.value) {
-        _relativeMouse
-            .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventDown));
+        final buttons = event['buttons'] as int;
+        if (_remoteCapture.locked && mouseButtonsToPeer(buttons).isNotEmpty) {
+          _autoPressedButtons |= buttons;
+        }
+        _relativeMouse.sendRelativeMouseButton(event);
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventDown), canvasPosition);
+        if (handleMouse(event, canvasPosition) != null &&
+            e.buttons == kPrimaryMouseButton &&
+            _canApplyRemoteCapture) {
+          _pointerInsideImage = true;
+          _relativeMouse.updatePointerRegionTopLeftGlobal(e);
+          _remoteCapture.mouseDown();
+        }
       }
     }
   }
@@ -1884,14 +2018,19 @@ class InputModel {
 
     if (e.kind != ui.PointerDeviceKind.mouse) return;
     if (isPhysicalMouse.value) {
-      // In relative mouse mode, send button events without position.
-      // Use _relativeMouse.enabled.value consistently with the guard above.
+      final event = _getMouseEvent(e, _kMouseEventUp);
+      final buttons = event['buttons'] as int;
+      if (_releasedAutoButtons & buttons != 0) {
+        _releasedAutoButtons &= ~buttons;
+        return;
+      }
+      _autoPressedButtons &= ~buttons;
       if (_relativeMouse.enabled.value) {
-        _relativeMouse
-            .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventUp));
+        _relativeMouse.sendRelativeMouseButton(event);
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventUp), canvasPosition);
+        handleMouse(event, canvasPosition);
+        if (buttons == kPrimaryMouseButton) _remoteCapture.mouseUp();
       }
     }
   }

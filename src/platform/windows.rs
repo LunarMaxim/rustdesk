@@ -215,6 +215,72 @@ pub fn get_cursor() -> ResultType<Option<u64>> {
     }
 }
 
+/// Returns 0 for a visible cursor, the foreground HWND for a capture candidate,
+/// and None when the active desktop or pointer state cannot be verified.
+pub(crate) fn mouse_capture_sample(display: &base::message_proto::DisplayInfo) -> Option<usize> {
+    unsafe {
+        let mut desktop = [0u16; 32];
+        let mut needed = 0;
+        let current = GetThreadDesktop(winapi::um::processthreadsapi::GetCurrentThreadId());
+        if current.is_null()
+            || GetUserObjectInformationW(
+                current.cast(),
+                UOI_NAME,
+                desktop.as_mut_ptr().cast(),
+                std::mem::size_of_val(&desktop) as u32,
+                &mut needed,
+            ) == FALSE
+            || !desktop[..8]
+                .iter()
+                .copied()
+                .eq(b"Default\0".iter().map(|&byte| u16::from(byte)))
+            || desktop_changed()
+        {
+            return None;
+        }
+
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut cursor: CURSORINFO = std::mem::zeroed();
+        cursor.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut cursor) == FALSE || cursor.flags & 2 != 0 {
+            // CURSOR_SUPPRESSED is not an app hiding its cursor.
+            return None;
+        }
+        if cursor.flags & CURSOR_SHOWING != 0 {
+            return Some(0);
+        }
+
+        let mut clip: RECT = std::mem::zeroed();
+        let mut window: RECT = std::mem::zeroed();
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if GetClipCursor(&mut clip) == FALSE
+            || GetWindowRect(hwnd, &mut window) == FALSE
+            || GetForegroundWindow() != hwnd
+            || width <= 0
+            || height <= 0
+            || clip.right <= clip.left
+            || clip.bottom <= clip.top
+            || (clip.right.saturating_sub(clip.left) >= width
+                && clip.bottom.saturating_sub(clip.top) >= height)
+            || clip.left < window.left
+            || clip.right > window.right
+            || clip.top < window.top
+            || clip.bottom > window.bottom
+            || clip.left < display.x
+            || clip.right > display.x.saturating_add(display.width)
+            || clip.top < display.y
+            || clip.bottom > display.y.saturating_add(display.height)
+        {
+            return None;
+        }
+        Some(hwnd as usize)
+    }
+}
+
 struct IconInfo(ICONINFO);
 
 impl IconInfo {

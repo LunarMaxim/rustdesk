@@ -358,6 +358,8 @@ impl TerminalUserToken {
 pub struct Connection {
     inner: ConnInner,
     display_idx: usize,
+    #[cfg(windows)]
+    mouse_capture_watch: (super::mouse_capture_watch::Watch, i32),
     stream: super::Stream,
     server: super::ServerPtrWeak,
     hash: Hash,
@@ -580,6 +582,8 @@ impl Connection {
             // Defer display enumeration until login succeeds. Monitor login replaces this
             // with the primary index returned with the refreshed display snapshot.
             display_idx: 0,
+            #[cfg(windows)]
+            mouse_capture_watch: Default::default(),
             stream,
             server,
             hash,
@@ -718,6 +722,8 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned));
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
+        let mut mouse_capture_timer =
+            crate::rustdesk_interval(time::interval(Duration::from_millis(50)));
 
         #[cfg(feature = "unix-file-copy-paste")]
         let rx_clip_holder;
@@ -1182,6 +1188,10 @@ impl Connection {
                         }
                         _ => {}
                     }
+                }
+                _ = mouse_capture_timer.tick(), if conn.mouse_capture_watched() => {
+                    #[cfg(windows)]
+                    conn.send_mouse_capture_state().await;
                 }
                 _ = second_timer.tick() => {
                     #[cfg(windows)]
@@ -2001,6 +2011,9 @@ impl Connection {
         }
         #[cfg(target_os = "windows")]
         {
+            if self.is_remote() {
+                platform_additions.insert("remote_mouse_capture_v1".into(), json!(true));
+            }
             if allows_reverse_takeover {
                 platform_additions.insert(
                     crate::reverse_session_takeover::PEER_CAPABILITY.into(),
@@ -3924,6 +3937,20 @@ impl Connection {
                     _ => {}
                 },
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    #[cfg(windows)]
+                    Some(misc::Union::RemoteMouseCaptureWatch(watch)) => {
+                        if self.is_authed_remote_conn()
+                            && self.peer_keyboard_enabled()
+                            && watch.enabled
+                            && watch.token != 0
+                            && watch.token != self.mouse_capture_watch.0.token
+                        {
+                            self.mouse_capture_watch.0.subscribe(watch.token);
+                            self.mouse_capture_watch.1 = watch.display;
+                        } else if !watch.enabled {
+                            self.mouse_capture_watch.0.unsubscribe(watch.token);
+                        }
+                    }
                     Some(misc::Union::SwitchDisplay(s)) => {
                         self.handle_switch_display(s).await;
                     }
@@ -5834,6 +5861,68 @@ impl Connection {
             peer_id: self.lr.my_id.clone(),
             name: self.lr.my_name.clone(),
             session_id: self.lr.session_id,
+        }
+    }
+
+    fn mouse_capture_watched(&self) -> bool {
+        #[cfg(windows)]
+        return self.mouse_capture_watch.0.token != 0;
+        #[cfg(not(windows))]
+        false
+    }
+
+    #[cfg(windows)]
+    async fn send_mouse_capture_state(&mut self) {
+        use super::mouse_capture_watch::Sample;
+        let (watch, display) = &self.mouse_capture_watch;
+        let token = watch.token;
+        let only_remote = AUTHED_CONNS.lock().ok().is_some_and(|conns| {
+            conns
+                .iter()
+                .filter(|c| c.conn_type == AuthConnType::Remote)
+                .count()
+                == 1
+        });
+        let sample = if self.is_authed_remote_conn() && self.peer_keyboard_enabled() && only_remote
+        {
+            let displays = super::display_service::get_sync_displays();
+            let sample = crate::platform::windows::mouse_capture_sample;
+            let observed = if *display == -1 {
+                displays.iter().find_map(sample)
+            } else {
+                usize::try_from(*display)
+                    .ok()
+                    .and_then(|index| displays.get(index))
+                    .and_then(sample)
+            };
+            match observed {
+                Some(0) => Sample::Released,
+                Some(hwnd) => Sample::Candidate(hwnd),
+                None => Sample::Unknown,
+            }
+        } else {
+            Sample::Unknown
+        };
+        if let Some(state) = self
+            .mouse_capture_watch
+            .0
+            .update(sample, std::time::Instant::now())
+        {
+            hbb_common::throttled_log!(
+                Duration::from_secs(5),
+                debug,
+                "Remote mouse capture sample: {:?}",
+                state
+            );
+            let mut misc = Misc::new();
+            misc.set_remote_mouse_capture_state(RemoteMouseCaptureState {
+                token,
+                state: state as i32,
+                ..Default::default()
+            });
+            let mut message = Message::new();
+            message.set_misc(misc);
+            self.send(message).await;
         }
     }
 

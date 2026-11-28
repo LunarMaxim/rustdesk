@@ -20,6 +20,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
+import '../widgets/remote_display_tabs.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
@@ -45,6 +46,7 @@ class RemotePage extends StatefulWidget {
     this.display,
     this.displays,
     this.tabController,
+    this.showDisplayTabs = false,
     this.switchUuid,
     this.forceRelay,
     this.isSharedPassword,
@@ -65,6 +67,7 @@ class RemotePage extends StatefulWidget {
   final bool? isSharedPassword;
   final SimpleWrapper<State<RemotePage>?> _lastState = SimpleWrapper(null);
   final DesktopTabController? tabController;
+  final bool showDisplayTabs;
 
   FFI get ffi => (_lastState.value! as _RemotePageState)._ffi;
 
@@ -157,9 +160,25 @@ class _RemotePageState extends State<RemotePage>
       WidgetsBinding.instance.addObserver(this);
       _tabStateSubscription =
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
+    } else if (isWindows) {
+      _ffi.inputModel.canCaptureRemoteMouse = () =>
+          mounted &&
+          !_isWindowBlur &&
+          _windowsCanFocusRemoteInput &&
+          _ffi.ffiModel.waitForFirstImage.isFalse;
+      _tabStateSubscription = widget.tabController?.state.listen((_) {
+        if (_isSelectedTab) {
+          _ffi.inputModel.refreshRemoteCaptureWatch();
+        } else {
+          _ffi.inputModel.pauseRemoteMouseCapture();
+        }
+      });
+      _ffi.ffiModel.pi.currentDisplayListenable
+          .addListener(_ffi.inputModel.refreshRemoteCaptureWatch);
     }
     Get.put<FFI>(_ffi, tag: widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+      _ffi.inputModel.refreshRemoteCaptureWatch();
       _ffi.canvasModel.activateLocalCursor();
       showKBLayoutTypeChooserIfNeeded(
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
@@ -483,6 +502,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowBlur() {
     super.onWindowBlur();
+    _ffi.inputModel.pauseRemoteMouseCapture();
     // On windows, we use `focus` way to handle keyboard better.
     // Now on Linux, there's some rdev issues which will break the input.
     // We disable the `focus` way for Linux temporarily.
@@ -520,6 +540,9 @@ class _RemotePageState extends State<RemotePage>
     }
     if (isMacOS) stateGlobal.getInputSource(force: true);
     stateGlobal.isFocused.value = true;
+    if (isWindows && _isSelectedTab) {
+      _ffi.inputModel.refreshRemoteCaptureWatch();
+    }
 
     // Normal macOS windows wait for PointerEnter or PointerDown. A focused
     // fullscreen Space queues delayed recovery; if this window blurs again, the
@@ -600,6 +623,7 @@ class _RemotePageState extends State<RemotePage>
   /// Update pointer lock center with debouncing to avoid excessive updates
   /// during rapid window move/resize events.
   void _updatePointerLockCenterIfNeeded() {
+    _ffi.inputModel.pauseRemoteMouseCapture();
     if (!_ffi.inputModel.relativeMouseMode.value) return;
 
     // Cancel any pending update and schedule a new one (debounce pattern)
@@ -618,6 +642,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowMinimize() {
     super.onWindowMinimize();
+    _ffi.inputModel.pauseRemoteMouseCapture();
     WakelockManager.disable(_uniqueKey);
     if (isMacOS) {
       _macOSFullScreenFocusRecovery.cancel();
@@ -660,9 +685,13 @@ class _RemotePageState extends State<RemotePage>
       if (closeSession) {
         _releaseMacOSRemoteInput();
       }
-      _tabStateSubscription?.cancel();
       WidgetsBinding.instance.removeObserver(this);
+    } else if (isWindows) {
+      _ffi.inputModel.setFollowRemoteMouseCapture(false);
+      _ffi.ffiModel.pi.currentDisplayListenable
+          .removeListener(_ffi.inputModel.refreshRemoteCaptureWatch);
     }
+    _tabStateSubscription?.cancel();
     super.dispose();
     debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");
 
@@ -711,6 +740,51 @@ class _RemotePageState extends State<RemotePage>
         ),
       );
 
+  Widget _buildDisplayTabs() => Obx(() {
+        final model = _ffi.ffiModel;
+        final peer = model.pi;
+        if (stateGlobal.showTabBar.isFalse ||
+            peer.isSet.isFalse ||
+            model.waitForFirstImage.isTrue) {
+          return const SizedBox.shrink();
+        }
+        final displays = peer.displays.value;
+        if (displays.length < 2) return const SizedBox.shrink();
+        final enabled = _ffi.inputModel.relativeMouseMode.isFalse;
+        return RemoteDisplayTabs(
+          key: ValueKey(_ffi.sessionId),
+          displayCount: displays.length,
+          selected: peer.currentDisplayListenable,
+          displayLabel: (index) => translate('#{${index + 1}} monitor'),
+          allDisplaysLabel:
+              peer.isSupportMultiDisplay ? translate('All monitors') : null,
+          onSelected: enabled
+              ? (index) {
+                  final tabs = widget.tabController?.state.value;
+                  if (!mounted ||
+                      tabs == null ||
+                      tabs.selected < 0 ||
+                      tabs.selected >= tabs.tabs.length ||
+                      tabs.selectedTabInfo.page != widget ||
+                      stateGlobal.showTabBar.isFalse ||
+                      _ffi.inputModel.relativeMouseMode.isTrue ||
+                      !identical(model.pi, peer) ||
+                      peer.isSet.isFalse ||
+                      model.waitForFirstImage.isTrue ||
+                      !identical(peer.displays.value, displays) ||
+                      index == peer.currentDisplay ||
+                      (index == kAllDisplayValue
+                          ? !peer.isSupportMultiDisplay
+                          : index < 0 || index >= displays.length)) {
+                    return;
+                  }
+                  openMonitorInTheSameTab(index, _ffi, peer,
+                      updateCursorPos: false);
+                }
+              : null,
+        );
+      });
+
   Widget buildBody(BuildContext context) {
     remoteToolbar(BuildContext context) => RemoteToolbar(
           id: widget.id,
@@ -732,7 +806,7 @@ class _RemotePageState extends State<RemotePage>
         );
 
     bodyWidget() {
-      return Stack(
+      final viewport = Stack(
         children: [
           Container(
               color: kColorCanvas,
@@ -797,6 +871,12 @@ class _RemotePageState extends State<RemotePage>
           ),
         ],
       );
+      if (!widget.showDisplayTabs) return viewport;
+      // Keep the strip outside the canvas's pointer and texture geometry.
+      return Column(children: [
+        _buildDisplayTabs(),
+        Expanded(child: viewport),
+      ]);
     }
 
     return Scaffold(
@@ -883,6 +963,7 @@ class _RemotePageState extends State<RemotePage>
   }
 
   void leaveView(PointerExitEvent evt) {
+    _ffi.inputModel.pauseRemoteMouseCapture();
     _ffi.canvasModel.disableEdgeScroll();
 
     if (_ffi.ffiModel.keyboard) {
@@ -996,13 +1077,14 @@ class _RemotePageState extends State<RemotePage>
     ];
 
     if (!_ffi.canvasModel.cursorEmbedded) {
-      paints
-          .add(Obx(() => _showRemoteCursor.isFalse || _remoteCursorMoved.isFalse
-              ? Offstage()
-              : CursorPaint(
-                  id: widget.id,
-                  zoomCursor: _zoomCursor,
-                )));
+      paints.add(Obx(() => _showRemoteCursor.isFalse ||
+              _remoteCursorMoved.isFalse ||
+              _ffi.inputModel.followRemoteMouseCapture.isTrue
+          ? Offstage()
+          : CursorPaint(
+              id: widget.id,
+              zoomCursor: _zoomCursor,
+            )));
     }
     paints.add(
       Positioned(
@@ -1136,29 +1218,35 @@ class _ImagePaintState extends State<ImagePaint> {
             }
           }
 
+          final input = widget.ffi.inputModel;
           return MouseRegion(
-              cursor: cursorOverImage.isTrue
-                  ? c.cursorEmbedded
+              cursor: input.followRemoteMouseCapture.isTrue
+                  ? input.relativeMouseMode.isTrue
                       ? SystemMouseCursors.none
-                      // Hide cursor when relative mouse mode is active
-                      : widget.ffi.inputModel.relativeMouseMode.value
+                      : SystemMouseCursors.basic
+                  : cursorOverImage.isTrue
+                      ? c.cursorEmbedded
                           ? SystemMouseCursors.none
-                          : keyboardEnabled.isTrue
-                              ? (() {
-                                  if (remoteCursorMoved.isTrue) {
-                                    _lastRemoteCursorMoved = true;
-                                    return SystemMouseCursors.none;
-                                  } else {
-                                    if (_lastRemoteCursorMoved) {
-                                      _lastRemoteCursorMoved = false;
-                                      _firstEnterImage.value = true;
-                                    }
-                                    return _buildCustomCursor(
-                                        context, getCursorScale());
-                                  }
-                                }())
-                              : _buildDisabledCursor(context, getCursorScale())
-                  : MouseCursor.defer,
+                          // Hide cursor when relative mouse mode is active
+                          : widget.ffi.inputModel.relativeMouseMode.value
+                              ? SystemMouseCursors.none
+                              : keyboardEnabled.isTrue
+                                  ? (() {
+                                      if (remoteCursorMoved.isTrue) {
+                                        _lastRemoteCursorMoved = true;
+                                        return SystemMouseCursors.none;
+                                      } else {
+                                        if (_lastRemoteCursorMoved) {
+                                          _lastRemoteCursorMoved = false;
+                                          _firstEnterImage.value = true;
+                                        }
+                                        return _buildCustomCursor(
+                                            context, getCursorScale());
+                                      }
+                                    }())
+                                  : _buildDisabledCursor(
+                                      context, getCursorScale())
+                      : MouseCursor.defer,
               onHover: (evt) {},
               child: child);
         });

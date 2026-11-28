@@ -140,7 +140,8 @@ jobs:
           python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           features=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
           cargo test --locked --release --lib --features "$features" reverse_session_takeover::tests::
-          (cd flutter && flutter test test/connection_manager_presentation_test.dart)
+          cargo test --locked --release --lib --features "$features" server::mouse_capture_watch::tests::
+          (cd flutter && flutter test test/connection_manager_presentation_test.dart test/remote_display_tabs_test.dart test/remote_mouse_capture_test.dart test/cursor_size_test.dart)
           mv flutter/build/windows/x64/runner/Release rustdesk
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:

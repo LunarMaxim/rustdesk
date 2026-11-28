@@ -2308,6 +2308,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    #[cfg(windows)]
+                    Some(misc::Union::RemoteMouseCaptureState(capture)) => {
+                        if self.is_connected && self.handler.is_default() && capture.token != 0 {
+                            self.handler.set_remote_mouse_capture(capture.token, capture.state);
+                        }
+                    }
                     Some(misc::Union::AudioFormat(f)) => {
                         self.audio_sender.send(MediaData::AudioFormat(f)).ok();
                     }

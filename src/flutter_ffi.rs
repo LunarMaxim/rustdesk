@@ -1988,6 +1988,32 @@ pub fn session_send_pointer(session_id: SessionID, msg: String) {
 /// legitimate mouse events may be silently dropped by the early-return logic below.
 pub fn session_send_mouse(session_id: SessionID, msg: String) {
     if let Ok(m) = serde_json::from_str::<HashMap<String, String>>(&msg) {
+        if m.contains_key("remote_capture_watch") {
+            #[cfg(windows)]
+            {
+                use crate::client::{Data, Interface};
+                use base::message_proto::{Message, Misc, RemoteMouseCaptureWatch};
+                if let (Some(token), Some(display), Some(session)) = (
+                    m.get("remote_capture_watch").and_then(|t| t.parse::<u32>().ok()),
+                    m.get("display").and_then(|d| d.parse::<i32>().ok()),
+                    sessions::get_session_by_session_id(&session_id),
+                ) {
+                    if token != 0 && session.is_default() {
+                        let mut misc = Misc::new();
+                        misc.set_remote_mouse_capture_watch(RemoteMouseCaptureWatch {
+                            token,
+                            display,
+                            enabled: m.get("watch").is_some_and(|value| value == "1"),
+                            ..Default::default()
+                        });
+                        let mut message = Message::new();
+                        message.set_misc(misc);
+                        session.send(Data::Message(message));
+                    }
+                }
+            }
+            return;
+        }
         // Relative mouse mode marker validation (Flutter-only).
         // This only validates and filters markers; the server tracks per-connection
         // relative-movement processing state but not mode activation/deactivation.
