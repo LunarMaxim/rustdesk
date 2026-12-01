@@ -765,6 +765,7 @@ class RelativeMouseModel {
   }
 
   bool _autoWindowsLock = false;
+  String lastAutoLockResult = 'local-lock-refused';
 
   Future<bool> acquireAutoWindowsLock(bool Function() isCurrent) async {
     final size = _imageWidgetSize;
@@ -774,8 +775,10 @@ class RelativeMouseModel {
         !isSupported ||
         size == null ||
         size.isEmpty) {
+      lastAutoLockResult = 'local-lock-refused-precondition';
       return false;
     }
+    lastAutoLockResult = 'local-lock-refused';
     final request = ++_enableRequestId;
     await updatePointerLockCenter(allowAutoLock: () {
       return !_disposed &&
@@ -801,6 +804,9 @@ class RelativeMouseModel {
 
     // Null safety check for kWindowId.
     if (kWindowId == null) {
+      if (allowAutoLock != null) {
+        lastAutoLockResult = 'local-lock-refused-window-id';
+      }
       if (enabled.value) {
         _disableWithCleanup();
       }
@@ -810,9 +816,15 @@ class RelativeMouseModel {
     try {
       final wc = WindowController.fromWindowId(kWindowId!);
       final frame = await wc.getFrame();
-      if (allowAutoLock != null && !allowAutoLock()) return;
+      if (allowAutoLock != null && !allowAutoLock()) {
+        lastAutoLockResult = 'local-lock-refused-stale';
+        return;
+      }
 
       if (frame.width <= 0 || frame.height <= 0) {
+        if (allowAutoLock != null) {
+          lastAutoLockResult = 'local-lock-refused-frame';
+        }
         if (enabled.value) {
           _disableWithCleanup();
         }
@@ -906,12 +918,18 @@ class RelativeMouseModel {
       }
 
       if (allowAutoLock != null) {
-        if (_pointerLockCenterScreen == null || scale <= 0) return;
+        if (_pointerLockCenterScreen == null || scale <= 0) {
+          lastAutoLockResult = 'local-lock-refused-frame';
+          return;
+        }
         _applyCursorClipForFrame(frame);
         if (_cursorClipApplied) {
           _autoWindowsLock = true;
+          lastAutoLockResult = 'local-lock-acquired';
           _completeEnableRelativeMouseMode();
           _recenterMouse();
+        } else {
+          lastAutoLockResult = 'local-lock-refused-clip';
         }
       } else if (enabled.value && isWindows && getPointerInsideImage()) {
         final hadClip = _cursorClipApplied;
@@ -927,6 +945,9 @@ class RelativeMouseModel {
       // macOS: no clip_cursor (CGAssociateMouseAndMouseCursorPosition stops mouse events)
       // Instead, we use recenter method like other platforms.
     } catch (e) {
+      if (allowAutoLock != null) {
+        lastAutoLockResult = 'local-lock-refused-error';
+      }
       if (enabled.value) {
         _disableWithCleanup();
       } else {

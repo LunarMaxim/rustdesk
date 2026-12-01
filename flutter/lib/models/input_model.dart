@@ -480,6 +480,7 @@ class InputModel {
   final followRemoteMouseCapture = false.obs;
   bool Function()? canCaptureRemoteMouse;
   int _remoteCaptureToken = 0;
+  int? _remoteCaptureDisplay;
   Future<void> _remoteWatchUpdate = Future<void>.value();
   bool _remoteCapturePreferenceLoaded = false;
   static const _remoteCapturePreference = 'lunar-follow-remote-mouse-capture';
@@ -534,7 +535,8 @@ class InputModel {
       acquire: (isCurrent) async {
         final locked = await _relativeMouse.acquireAutoWindowsLock(
             () => isCurrent() && _canApplyRemoteCapture);
-        _traceRemoteCapture(locked ? 'local-lock-acquired' : 'local-lock-refused');
+        _traceRemoteCapture(
+            locked ? 'local-lock-acquired' : _relativeMouse.lastAutoLockResult);
         return locked;
       },
       release: _relativeMouse.releaseAutoWindowsLock,
@@ -1584,7 +1586,9 @@ class InputModel {
         return;
       }
       _remoteCapturePreferenceLoaded = true;
-      _setFollowRemoteMouseCaptureActive(saved == 'Y');
+      final enabled = saved != 'N';
+      _traceRemoteCapture(enabled ? 'restore-enabled' : 'restore-disabled');
+      _setFollowRemoteMouseCaptureActive(enabled);
     } catch (e) {
       debugPrint('[RelMouse] Could not restore remote capture preference: $e');
     }
@@ -1615,19 +1619,24 @@ class InputModel {
 
   void refreshRemoteCaptureWatch() {
     if (_remoteCaptureToken == 0 && followRemoteMouseCapture.isFalse) return;
-    final previous = _remoteCaptureToken;
     final model = parent.target?.ffiModel;
-    final token = followRemoteMouseCapture.isTrue &&
-            supportsRemoteMouseCapture &&
-            model != null &&
-            model.pi.isSet.isTrue &&
-            keyboardPerm &&
-            !isViewOnly
-        ? Random.secure().nextInt(0xFFFFFFFF) + 1
-        : 0;
-    _remoteCaptureToken = token;
-    _remoteCapture.watch(token);
+    final shouldWatch = followRemoteMouseCapture.isTrue &&
+        supportsRemoteMouseCapture &&
+        model != null &&
+        model.pi.isSet.isTrue &&
+        keyboardPerm &&
+        !isViewOnly;
     final display = model?.pi.currentDisplay ?? 0;
+    if (shouldWatch &&
+        _remoteCaptureToken != 0 &&
+        _remoteCaptureDisplay == display) {
+      return;
+    }
+    final previous = _remoteCaptureToken;
+    final token = shouldWatch ? Random.secure().nextInt(0xFFFFFFFF) + 1 : 0;
+    _remoteCaptureToken = token;
+    _remoteCaptureDisplay = token != 0 ? display : null;
+    _remoteCapture.watch(token);
     _remoteWatchUpdate = _remoteWatchUpdate.then((_) async {
       if (previous != 0) await _sendRemoteCaptureWatch(previous, 0, false);
       if (token != 0 && token == _remoteCaptureToken) {
@@ -1650,6 +1659,7 @@ class InputModel {
       if (_remoteCaptureToken != token) return;
       debugPrint('[RelMouse] Could not subscribe to remote capture: $e');
       _remoteCaptureToken = 0;
+      _remoteCaptureDisplay = null;
       _remoteCapture.watch(0);
     }
   }
@@ -2043,13 +2053,16 @@ class InputModel {
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         if (handleMouse(event, canvasPosition) != null &&
-            e.buttons == kPrimaryMouseButton &&
-            _canApplyRemoteCapture) {
-          _pointerInsideImage = true;
-          _relativeMouse.updatePointerRegionTopLeftGlobal(e);
-          _traceRemoteCapture(_remoteCapture.mouseDown()
-              ? 'click-armed'
-              : 'click-not-armed');
+            e.buttons == kPrimaryMouseButton) {
+          if (_canApplyRemoteCapture) {
+            _pointerInsideImage = true;
+            _relativeMouse.updatePointerRegionTopLeftGlobal(e);
+            _traceRemoteCapture(_remoteCapture.mouseDown()
+                ? 'click-armed'
+                : 'click-not-armed');
+          } else if (followRemoteMouseCapture.isTrue) {
+            _traceRemoteCapture('click-blocked-focus');
+          }
         }
       }
     }

@@ -1989,8 +1989,23 @@ pub fn session_send_pointer(session_id: SessionID, msg: String) {
 pub fn session_send_mouse(session_id: SessionID, msg: String) {
     if let Ok(m) = serde_json::from_str::<HashMap<String, String>>(&msg) {
         if let Some(stage) = m.get("remote_capture_diagnostic") {
-            if matches!(stage.as_str(), "click-armed" | "click-not-armed" | "local-lock-acquired" | "local-lock-refused") {
-                hbb_common::throttled_log!(std::time::Duration::from_millis(150), debug,
+            if matches!(
+                stage.as_str(),
+                "restore-enabled"
+                    | "restore-disabled"
+                    | "click-armed"
+                    | "click-not-armed"
+                    | "click-blocked-focus"
+                    | "local-lock-acquired"
+                    | "local-lock-refused"
+                    | "local-lock-refused-precondition"
+                    | "local-lock-refused-window-id"
+                    | "local-lock-refused-frame"
+                    | "local-lock-refused-stale"
+                    | "local-lock-refused-clip"
+                    | "local-lock-refused-error"
+            ) {
+                hbb_common::throttled_log!(std::time::Duration::from_millis(150), info,
                     "[RemoteCapture] controller: {}", stage);
             }
             return;
@@ -2007,7 +2022,7 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
                 ) {
                     if token != 0 && session.is_default() {
                         let enabled = m.get("watch").is_some_and(|value| value == "1");
-                        hbb_common::throttled_log!(std::time::Duration::from_millis(200), debug,
+                        hbb_common::throttled_log!(std::time::Duration::from_millis(200), info,
                             "[RemoteCapture] controller watch enabled={} display={}", enabled, display);
                         let mut misc = Misc::new();
                         misc.set_remote_mouse_capture_watch(RemoteMouseCaptureWatch {

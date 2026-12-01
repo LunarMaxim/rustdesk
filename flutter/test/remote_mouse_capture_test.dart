@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
 void main() {
-  testWidgets('saved peer opt-in subscribes before the first frame',
+  testWidgets('compatible peer defaults on before first frame and respects opt-out',
       (tester) async {
     final binding = _CaptureBinding();
     platformFFI.setBindingForTesting(binding);
@@ -27,18 +27,23 @@ void main() {
     }
 
     final first = readyPeer();
+    expect(first.ffiModel.waitForFirstImage.value, isTrue);
     expect(first.inputModel.followRemoteMouseCapture.value, isFalse);
-    first.inputModel.setFollowRemoteMouseCapture(true);
+    await first.inputModel.restoreRemoteCapturePreference();
     await tester.pump();
-    expect(binding.saved, 'Y');
+    expect(first.inputModel.followRemoteMouseCapture.value, isTrue);
     expect(binding.watches.last['watch'], '1');
+    final watchCount = binding.watches.length;
+    // Unchanged display refresh must not rotate token or drop an active watch.
+    first.inputModel.refreshRemoteCaptureWatch();
+    await tester.pump();
+    expect(binding.watches.length, watchCount);
     first.inputModel.stopRemoteCaptureWatch();
     await tester.pump();
     expect(binding.watches.last['watch'], '0');
-    expect(binding.saved, 'Y');
+    expect(binding.saved, '');
 
     final next = readyPeer();
-    expect(next.ffiModel.waitForFirstImage.value, isTrue);
     await next.inputModel.restoreRemoteCapturePreference();
     await tester.pump();
     expect(next.inputModel.followRemoteMouseCapture.value, isTrue);
@@ -47,6 +52,11 @@ void main() {
     await tester.pump();
     expect(binding.saved, 'N');
     expect(binding.watches.last['watch'], '0');
+
+    final optedOut = readyPeer();
+    await optedOut.inputModel.restoreRemoteCapturePreference();
+    await tester.pump();
+    expect(optedOut.inputModel.followRemoteMouseCapture.value, isFalse);
   }, skip: !Platform.isWindows);
 
   testWidgets('capture follows a forwarded click, not an unsolicited status',
@@ -81,6 +91,20 @@ void main() {
     capture.observe(5, 1);
     expect(capture.locked, isFalse);
     expect(releases, 1);
+
+    // After Released has been observed, PIE entering Captured via Alt+P or Play
+    // still allows a subsequent user click inside the viewport to acquire lock.
+    capture.observe(5, 2);
+    expect(capture.locked, isFalse);
+    expect(capture.mouseDown(), isTrue);
+    capture.mouseUp();
+    await tester.pump();
+    expect(capture.locked, isTrue);
+    expect(acquisitions, 2);
+
+    capture.observe(5, 1);
+    expect(capture.locked, isFalse);
+    expect(releases, 2);
     capture.watch(0);
   });
 
@@ -229,6 +253,9 @@ class _CaptureBinding extends Fake implements RustdeskImpl {
   @override
   Future<void> sessionSendMouse(
       {required SessionID sessionId, required String msg, dynamic hint}) async {
-    watches.add(jsonDecode(msg));
+    final decoded = jsonDecode(msg) as Map<String, dynamic>;
+    if (decoded.containsKey('remote_capture_watch')) {
+      watches.add(decoded);
+    }
   }
 }

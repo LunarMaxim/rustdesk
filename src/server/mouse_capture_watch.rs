@@ -76,10 +76,11 @@ pub(crate) fn hidden_cursor_sample(
         if !owns_capture {
             return Sample::Released;
         }
-        // A full-desktop clip is ambiguous on a multi-monitor desktop.
-        if display != desktop {
-            return Sample::Unknown;
-        }
+        return if display.contains_center(foreground) {
+            Sample::Candidate(hwnd)
+        } else {
+            Sample::Unknown
+        };
     }
     if display.contains_center(clip)
         && foreground.contains_center(clip)
@@ -211,6 +212,19 @@ mod tests {
         );
         assert_eq!(
             hidden_cursor_sample(1, left, left, left, left, false),
+            Sample::Released
+        );
+        // Full-desktop clip with active Win32 capture follows the capturing window's display.
+        assert_eq!(
+            hidden_cursor_sample(1, desktop, desktop, foreground, left, true),
+            Sample::Candidate(1)
+        );
+        assert_eq!(
+            hidden_cursor_sample(1, desktop, desktop, foreground, right, true),
+            Sample::Unknown
+        );
+        assert_eq!(
+            hidden_cursor_sample(1, desktop, desktop, foreground, left, false),
             Sample::Released
         );
     }

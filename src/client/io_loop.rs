@@ -2312,7 +2312,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::RemoteMouseCaptureState(capture)) => {
                         if self.is_connected && self.handler.is_default() && capture.token != 0 {
                             if capture.state == 2 {
-                                hbb_common::throttled_log!(std::time::Duration::from_secs(2), debug,
+                                hbb_common::throttled_log!(std::time::Duration::from_secs(2), info,
                                     "[RemoteCapture] controller received Captured");
                             }
                             self.handler.set_remote_mouse_capture(capture.token, capture.state);

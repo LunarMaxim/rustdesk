@@ -6,7 +6,7 @@ class RemoteMouseCapture {
   final Future<bool> Function(bool Function() isCurrent) acquire;
   final void Function() release;
   static const _leaseDuration = Duration(milliseconds: 750);
-  static const _armDuration = Duration(seconds: 2);
+  static const _armDuration = Duration(seconds: 4);
 
   int _token = 0;
   int _state = 0;
@@ -16,6 +16,7 @@ class RemoteMouseCapture {
   bool _pointerDown = false;
   bool _acquiring = false;
   bool _locked = false;
+  bool _sawReleased = false;
   bool _requireRemoteRelease = false;
 
   bool get locked => _locked;
@@ -23,14 +24,19 @@ class RemoteMouseCapture {
   void watch(int token) {
     suspend();
     _token = token;
-    if (token == 0) _requireRemoteRelease = false;
+    if (token == 0) {
+      _sawReleased = false;
+      _requireRemoteRelease = false;
+    }
   }
 
   bool mouseDown() {
-    // A click can reach PIE before the first Released heartbeat. Require a
-    // local click, not an initial heartbeat, but never re-arm a local exit.
+    // A click can reach PIE before the first Released heartbeat, or after PIE
+    // already entered Captured via Alt+P / Play button once Released has been
+    // seen in this session. Never arm an unsolicited Captured on initial
+    // connect or re-arm a local Ctrl+Alt / blur exit before remote release.
     if (_token == 0 ||
-        _state == 2 ||
+        (_state == 2 && !_sawReleased) ||
         _requireRemoteRelease ||
         _locked ||
         _acquiring) {
@@ -54,6 +60,7 @@ class RemoteMouseCapture {
     if (state == 0 && (_acquiring || _locked)) return;
     if (state == 1) {
       if (_acquiring || _locked) suspend();
+      _sawReleased = true;
       _requireRemoteRelease = false;
     }
     _lease?.cancel();
